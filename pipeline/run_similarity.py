@@ -18,6 +18,7 @@ import torch
 from .data import get_input_text, load_examples
 from .extraction import iter_hidden_state_batches
 from .evaluation import evaluate
+from .export import sampling_metadata
 from .models import load_model
 from .similarity import SUPPORTED_METHODS, compute_similarity
 from .visualization import save_similarity_heatmap
@@ -45,6 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--eval-context-field", default=None, help="Field containing only the context, without the target or answer choices")
     parser.add_argument("--eval-answer-field", default=None, help="Target text (LAMBADA) or zero-based choice index (HellaSwag)")
     parser.add_argument("--eval-choices-field", default="choices")
+    parser.add_argument("--export-atlas", action="store_true", help="Also write validated Layer Atlas JSON")
     return parser.parse_args(argv)
 
 
@@ -126,6 +128,8 @@ def run(args: argparse.Namespace) -> dict:
         "task": args.task,
         "sample_mode": args.sample_mode,
         "seed": args.seed,
+        "sampling": sampling_metadata(args.task, args.sample_mode),
+        "cosine_compute_dtype": "float64" if args.method != "linear_cka" else None,
         "input_fields": fields,
         "n_examples": result.n_examples,
         "n_hidden_states": result.n_layers,
@@ -154,6 +158,10 @@ def run(args: argparse.Namespace) -> dict:
     (output / "similarity.json").write_text(
         json.dumps({"metadata": report, "matrix": array.tolist()}, indent=2) + "\n", encoding="utf-8"
     )
+
+    if args.export_atlas:
+        from .export import export_run
+        print(f"Validated Layer Atlas export: {export_run(output)}")
 
     max_asymmetry = float(np.max(np.abs(array - array.T)))
     diagonal = np.diag(array)

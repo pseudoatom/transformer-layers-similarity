@@ -59,7 +59,7 @@ def _representations_for_example(
         if state.ndim != 3 or tuple(state.shape[:2]) != expected_shape or state.shape[-1] != width:
             raise ValueError(f"Hidden state {layer_number} has incompatible shape")
         # Valid token positions are identical for every layer of an example.
-        valid_tokens = state[example_index, valid].to(dtype=torch.float32)
+        valid_tokens = state[example_index, valid].to(dtype=torch.float64)
         if method == "flatten_cosine":
             vector = valid_tokens.reshape(-1)
         else:
@@ -109,7 +109,7 @@ def compute_similarity(
         for i in range(len(batch.sample_indices)):
             representations = _representations_for_example(batch, i, method)
             unit_vectors = F.normalize(representations, dim=1)
-            # [layers, layers]; float32 matmul, accumulate in float64.
+            # [layers, layers]; float64 normalization, matmul and accumulation.
             example_matrix = unit_vectors @ unit_vectors.T
             total += example_matrix.to(dtype=torch.float64)
             tokens = int(batch.attention_mask[i].sum().item())
