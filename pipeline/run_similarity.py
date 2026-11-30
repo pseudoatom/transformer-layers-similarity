@@ -17,6 +17,7 @@ import torch
 
 from .data import get_input_text, load_examples
 from .extraction import iter_hidden_state_batches
+from .evaluation import evaluate
 from .models import load_model
 from .similarity import SUPPORTED_METHODS, compute_similarity
 from .visualization import save_similarity_heatmap
@@ -40,6 +41,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", default="results/milestone2")
     parser.add_argument("--vmin", type=float, default=None, help="Optional color scale minimum for comparable plots")
     parser.add_argument("--diagnose-lengths", action="store_true", help="Measure untruncated token lengths")
+    parser.add_argument("--evaluate", action="store_true", help="Also score benchmark targets using the same model and sample selection")
+    parser.add_argument("--eval-context-field", default=None, help="Field containing only the context, without the target or answer choices")
+    parser.add_argument("--eval-answer-field", default=None, help="Target text (LAMBADA) or zero-based choice index (HellaSwag)")
+    parser.add_argument("--eval-choices-field", default="choices")
     return parser.parse_args(argv)
 
 
@@ -57,6 +62,10 @@ def diagnose_lengths(tokenizer, texts: list[str], max_length: int) -> dict:
 def run(args: argparse.Namespace) -> dict:
     if args.samples < 1:
         raise ValueError("samples must be positive")
+    if args.evaluate and (not args.eval_context_field or not args.eval_answer_field):
+        raise ValueError("--evaluate requires --eval-context-field and --eval-answer-field; inspect benchmark records first")
+    if args.evaluate and (args.model_kind != "causal_lm" or args.task not in ("lambada", "hellaswag")):
+        raise ValueError("Evaluation currently supports causal LMs on lambada and hellaswag only")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
 
@@ -88,6 +97,13 @@ def run(args: argparse.Namespace) -> dict:
             f"Expected {expected_blocks+1} hidden states; got {result.n_layers}. "
             "Confirm model-family hidden state semantics."
         )
+
+    evaluation = None
+    if args.evaluate:
+        evaluation = evaluate(bundle, examples, task=args.task,
+                              context_field=args.eval_context_field, answer_field=args.eval_answer_field,
+                              choices_field=args.eval_choices_field, max_length=args.max_length)
+        print(f"Evaluation: {evaluation['n_evaluated']}/{evaluation['n_requested']}; accuracy={evaluation['accuracy']:.4f}")
 
     array = result.matrix.numpy()
     output = Path(args.output_dir)
@@ -128,6 +144,11 @@ def run(args: argparse.Namespace) -> dict:
         "labels": ["embeddings"] + [f"block_{i}" for i in range(1, result.n_layers)],
         "outputs": {"matrix_numpy": "similarity.npy", "heatmap": "heatmap.png"},
     }
+    if evaluation is not None:
+        report["stage"] = "milestone4_similarity_and_evaluation"
+        report["evaluation"] = evaluation
+        report["outputs"]["evaluation"] = "evaluation.json"
+        (output / "evaluation.json").write_text(json.dumps(evaluation, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (output / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     # Generic portable matrix file. It is not asserted to match the team's app schema.
     (output / "similarity.json").write_text(
