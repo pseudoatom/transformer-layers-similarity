@@ -8,6 +8,7 @@ CLAUDE.local.md
 __pycache__/
 .ipynb_checkpoints/
 results/
+.pytest_cache/
 
 # OS and editor files
 .DS_Store

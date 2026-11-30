@@ -1,0 +1,43 @@
+"""Matplotlib output for layer-similarity matrices."""
+
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")  # Reliable for terminals and headless machines.
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def save_similarity_heatmap(
+    matrix: np.ndarray,
+    output_path: str | Path,
+    *,
+    title: str,
+    vmin: float | None = None,
+    vmax: float = 1.0,
+) -> None:
+    """Save a layer similarity heatmap; includes embedding output as layer 0."""
+    array = np.asarray(matrix, dtype=np.float64)
+    if array.ndim != 2 or array.shape[0] != array.shape[1]:
+        raise ValueError("Expected a square similarity matrix")
+    if not np.isfinite(array).all():
+        raise ValueError("Matrix contains NaN or Inf")
+
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    count = array.shape[0]
+    fig, ax = plt.subplots(figsize=(8, 7), constrained_layout=True)
+    # Set vmin explicitly when comparing matrices across experiments.
+    image = ax.imshow(array, origin="upper", cmap="viridis", vmin=vmin, vmax=vmax)
+    ax.set_title(title)
+    ax.set_xlabel("Hidden-state index (0 = embeddings)")
+    ax.set_ylabel("Hidden-state index (0 = embeddings)")
+    step = 1 if count <= 15 else 2 if count <= 30 else max(1, count // 15)
+    ticks = list(range(0, count, step))
+    if ticks[-1] != count - 1:
+        ticks.append(count - 1)
+    ax.set_xticks(ticks)
+    ax.set_yticks(ticks)
+    fig.colorbar(image, ax=ax, label="Mean per-example cosine similarity")
+    fig.savefig(output, dpi=180)
+    plt.close(fig)
