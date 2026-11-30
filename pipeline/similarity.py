@@ -1,4 +1,4 @@
-"""Streaming, per-example cosine similarity across hidden states.
+"""Layer similarity across hidden states: per-example cosine and dataset-level linear CKA.
 """
 
 from collections.abc import Iterable
@@ -10,12 +10,13 @@ import torch.nn.functional as F
 from .extraction import HiddenStateBatch
 
 
-SUPPORTED_METHODS = ("flatten_cosine", "mean_pool_cosine")
+COSINE_METHODS = ("flatten_cosine", "mean_pool_cosine")
+SUPPORTED_METHODS = (*COSINE_METHODS, "linear_cka")
 
 
 @dataclass(frozen=True)
 class SimilarityResult:
-    """Mean of per-example [layers, layers] cosine matrices."""
+    """Layer-pair similarity matrix with experiment statistics."""
 
     matrix: torch.Tensor   # float64, on CPU
     n_examples: int
@@ -39,7 +40,7 @@ def _representations_for_example(
 
     This is an analysis choice; it is not part of the model forward pass.
     """
-    if method not in SUPPORTED_METHODS:
+    if method not in COSINE_METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {SUPPORTED_METHODS}")
 
     if not batch.hidden_states:
@@ -77,13 +78,16 @@ def compute_similarity(
     *,
     method: str = "flatten_cosine",
 ) -> SimilarityResult:
-    """Average per-example layer-pair cosine similarities without retaining activations.
+    """Dispatch to cosine or dataset-level CKA without retaining full token activations.
 
     Every example contributes one equally weighted similarity matrix, independent
     of the number of tokens it contains or the batch it is processed in.
     """
     if method not in SUPPORTED_METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {SUPPORTED_METHODS}")
+
+    if method == "linear_cka":
+        return _compute_cka(batches)
 
     total: torch.Tensor | None = None
     n_examples = 0
@@ -128,3 +132,68 @@ def compute_similarity(
         token_length_max=max_length,
         token_length_mean=length_sum / n_examples,
     )
+
+
+def linear_cka_matrix(representations: torch.Tensor) -> torch.Tensor:
+    """Biased linear CKA, using centered sample Gram matrices.
+
+    Input: [layers, examples, features], with rows aligned across layers.
+    Center features across examples, then compare normalized Gram matrices.
+    This is exact dataset-level CKA, not an average of batch-level CKA.
+    """
+    if representations.ndim != 3 or representations.shape[0] == 0:
+        raise ValueError("Expected [layers, examples, features]")
+    if representations.shape[1] < 3:
+        raise ValueError("Linear CKA requires at least three examples (two are degenerate)")
+    x = representations.detach().to(device="cpu", dtype=torch.float64)
+    if not torch.isfinite(x).all():
+        raise ValueError("Non-finite CKA representations")
+    x = x - x.mean(dim=1, keepdim=True)
+    # Normalize before computing Gram matrices for numerical stability.
+    norms = torch.linalg.vector_norm(x.flatten(1), dim=1)
+    if torch.any(norms == 0):
+        raise ValueError("CKA undefined for constant representations across examples")
+    x = x / norms[:, None, None]
+    gram = (x @ x.transpose(1, 2)).flatten(1)
+    gram = gram / torch.linalg.vector_norm(gram, dim=1, keepdim=True)
+    matrix = gram @ gram.T
+    return ((matrix + matrix.T) / 2).clamp(0, 1)
+
+
+def _compute_cka(batches: Iterable[HiddenStateBatch]) -> SimilarityResult:
+    # Keep one vector per example per layer, not all token-level activations.
+    chunks = []
+    lengths = []
+    expected_layers = None
+    seen = set()
+    for batch in batches:
+        mask = batch.attention_mask.bool()
+        if mask.ndim != 2 or mask.shape[0] != len(batch.sample_indices):
+            raise ValueError("Invalid batch mask or sample indices")
+        if not batch.hidden_states:
+            raise ValueError("Batch has no hidden states")
+        if expected_layers is None:
+            expected_layers = len(batch.hidden_states)
+        if len(batch.hidden_states) != expected_layers:
+            raise ValueError("Layer count changed between batches")
+        for idx in batch.sample_indices:
+            if idx in seen:
+                raise ValueError("Duplicate sample index in CKA stream")
+            seen.add(idx)
+        count = mask.sum(dim=1)
+        if torch.any(count == 0):
+            raise ValueError("Encountered an all-padding example")
+        lengths.extend(count.tolist())
+        pooled = []
+        for state in batch.hidden_states:
+            if state.ndim != 3 or state.shape[:2] != mask.shape:
+                raise ValueError("Invalid hidden-state shape")
+            valid = state.detach().to(device="cpu", dtype=torch.float64).masked_fill(~mask.cpu().unsqueeze(-1), 0)
+            pooled.append(valid.sum(dim=1) / count.cpu()[:, None])
+        chunks.append(torch.stack(pooled))
+    if not chunks:
+        raise ValueError("No examples were processed")
+    representations = torch.cat(chunks, dim=1)
+    matrix = linear_cka_matrix(representations)
+    return SimilarityResult(matrix, len(lengths), matrix.shape[0], "linear_cka",
+                            min(lengths), max(lengths), sum(lengths) / len(lengths))

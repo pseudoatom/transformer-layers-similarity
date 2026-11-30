@@ -5,6 +5,7 @@ python -m pipeline.run_similarity --task lambada --samples 100 --method flatten_
 """
 
 import argparse
+import hashlib
 import json
 import random
 from collections import Counter
@@ -38,7 +39,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--method", choices=SUPPORTED_METHODS, default="flatten_cosine")
     parser.add_argument("--output-dir", default="results/milestone2")
     parser.add_argument("--vmin", type=float, default=None, help="Optional color scale minimum for comparable plots")
+    parser.add_argument("--diagnose-lengths", action="store_true", help="Measure untruncated token lengths")
     return parser.parse_args(argv)
+
+
+def diagnose_lengths(tokenizer, texts: list[str], max_length: int) -> dict:
+    lengths = []
+    for start in range(0, len(texts), 32):
+        encoded = tokenizer(texts[start:start + 32], padding=False, truncation=False,
+                            return_attention_mask=False, verbose=False)
+        lengths.extend(len(ids) for ids in encoded["input_ids"])
+    return {"n_truncated": sum(length > max_length for length in lengths),
+            "original_min": min(lengths), "original_max": max(lengths),
+            "original_mean": sum(lengths) / len(lengths)}
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -61,6 +74,10 @@ def run(args: argparse.Namespace) -> dict:
         revision=args.revision,
     )
     print(f"Model: {bundle.model_id}; device: {bundle.device}; dtype: {bundle.dtype}")
+    length_diagnostics = None
+    if args.diagnose_lengths:
+        length_diagnostics = diagnose_lengths(bundle.tokenizer, texts, args.max_length)
+        print(f"Truncated examples: {length_diagnostics['n_truncated']}/{len(texts)}")
     batches = iter_hidden_state_batches(
         bundle, texts, batch_size=args.batch_size, max_length=args.max_length
     )
@@ -79,11 +96,12 @@ def run(args: argparse.Namespace) -> dict:
     save_similarity_heatmap(
         array, output / "heatmap.png",
         title=f"{args.model_id}, {args.task}, {args.method}, n={result.n_examples}",
-        vmin=args.vmin,
+        vmin=args.vmin if args.vmin is not None else (0.0 if args.method == "linear_cka" else -1.0),
+        colorbar_label="Linear CKA (mean-pooled examples)" if args.method == "linear_cka" else "Mean per-example cosine similarity",
     )
 
     report = {
-        "stage": "milestone2_layer_similarity",
+        "stage": "milestone3_layer_similarity",
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "model_id": args.model_id,
         "model_kind": args.model_kind,
@@ -96,6 +114,10 @@ def run(args: argparse.Namespace) -> dict:
         "n_examples": result.n_examples,
         "n_hidden_states": result.n_layers,
         "method": result.method,
+        "input_sha256": hashlib.sha256(json.dumps(texts, ensure_ascii=False).encode("utf-8")).hexdigest(),
+        "length_diagnostics": length_diagnostics,
+        "representation": "valid_tokens_flattened" if args.method == "flatten_cosine" else "masked_mean_pool",
+        "aggregation": "dataset_level_centered_gram" if args.method == "linear_cka" else "mean_per_example_cosine",
         "batch_size": args.batch_size,
         "max_length": args.max_length,
         "token_length_min": result.token_length_min,
@@ -107,6 +129,7 @@ def run(args: argparse.Namespace) -> dict:
         "outputs": {"matrix_numpy": "similarity.npy", "heatmap": "heatmap.png"},
     }
     (output / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    # Generic portable matrix file. It is not asserted to match the team's app schema.
     (output / "similarity.json").write_text(
         json.dumps({"metadata": report, "matrix": array.tolist()}, indent=2) + "\n", encoding="utf-8"
     )

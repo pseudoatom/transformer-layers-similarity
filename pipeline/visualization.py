@@ -15,6 +15,7 @@ def save_similarity_heatmap(
     title: str,
     vmin: float | None = None,
     vmax: float = 1.0,
+    colorbar_label: str = "Mean per-example cosine similarity",
 ) -> None:
     """Save a layer similarity heatmap; includes embedding output as layer 0."""
     array = np.asarray(matrix, dtype=np.float64)
@@ -38,6 +39,6 @@ def save_similarity_heatmap(
         ticks.append(count - 1)
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
-    fig.colorbar(image, ax=ax, label="Mean per-example cosine similarity")
+    fig.colorbar(image, ax=ax, label=colorbar_label)
     fig.savefig(output, dpi=180)
     plt.close(fig)
