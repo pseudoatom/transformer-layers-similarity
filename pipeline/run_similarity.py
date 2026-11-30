@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .attention import compute_head_divergence, iter_attention_examples
 from .data import get_input_text, load_examples
 from .extraction import iter_hidden_state_batches
 from .evaluation import evaluate
@@ -36,9 +37,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--max-length", type=int, default=128)
     parser.add_argument("--device", default="auto")
-    parser.add_argument("--dtype", choices=["auto", "float16", "float32", "bfloat16"], default="auto")
+    parser.add_argument("--dtype", choices=["auto", "float16", "float32", "bfloat16"], default="auto", help="Auto uses float32 for attention JSD, otherwise model-loader defaults")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--method", choices=SUPPORTED_METHODS, default="flatten_cosine")
+    parser.add_argument("--method", choices=(*SUPPORTED_METHODS, "js_divergence"), default="flatten_cosine")
+    parser.add_argument("--max-queries", type=int, default=8, help="Head JSD: evenly spaced query rows per example; 0 uses all")
+    parser.add_argument("--head-chunk", type=int, default=16, help="Head JSD: block size for pairwise computation")
+    parser.add_argument("--query-chunk", type=int, default=8, help="Head JSD: query block size for pairwise computation")
+    parser.add_argument("--head-analysis-device", choices=["auto", "cpu"], default="auto", help="Head JSD: CUDA if available on model device, else CPU")
     parser.add_argument("--output-dir", default="results/milestone2")
     parser.add_argument("--vmin", type=float, default=None, help="Optional color scale minimum for comparable plots")
     parser.add_argument("--diagnose-lengths", action="store_true", help="Measure untruncated token lengths")
@@ -61,6 +66,11 @@ def diagnose_lengths(tokenizer, texts: list[str], max_length: int) -> dict:
             "original_mean": sum(lengths) / len(lengths)}
 
 
+def resolve_inference_dtype(method: str, requested: str) -> str:
+    """Use FP32 for eager attention by default; respect explicit overrides."""
+    return "float32" if method == "js_divergence" and requested == "auto" else requested
+
+
 def run(args: argparse.Namespace) -> dict:
     if args.samples < 1:
         raise ValueError("samples must be positive")
@@ -68,6 +78,9 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("--evaluate requires --eval-context-field and --eval-answer-field; inspect benchmark records first")
     if args.evaluate and (args.model_kind != "causal_lm" or args.task not in ("lambada", "hellaswag")):
         raise ValueError("Evaluation currently supports causal LMs on lambada and hellaswag only")
+    head_run = args.method == "js_divergence"
+    if head_run and (args.max_queries < 0 or args.head_chunk < 1 or args.query_chunk < 1):
+        raise ValueError("Invalid query count or chunk size")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
 
@@ -77,28 +90,43 @@ def run(args: argparse.Namespace) -> dict:
     fields = dict(Counter(field for _, field in extracted))
     print(f"Dataset: {args.task}; samples: {len(texts)}; fields: {fields}")
 
+    inference_dtype = resolve_inference_dtype(args.method, args.dtype)
+    if inference_dtype != args.dtype:
+        print("Attention JSD: automatic inference dtype=float32 for numerical stability")
     bundle = load_model(
         args.model_id,
         model_kind=args.model_kind,
         device=args.device,
-        dtype=args.dtype,
+        dtype=inference_dtype,
         revision=args.revision,
+        **({"attn_implementation": "eager"} if head_run else {}),
     )
     print(f"Model: {bundle.model_id}; device: {bundle.device}; dtype: {bundle.dtype}")
     length_diagnostics = None
     if args.diagnose_lengths:
         length_diagnostics = diagnose_lengths(bundle.tokenizer, texts, args.max_length)
         print(f"Truncated examples: {length_diagnostics['n_truncated']}/{len(texts)}")
-    batches = iter_hidden_state_batches(
-        bundle, texts, batch_size=args.batch_size, max_length=args.max_length
-    )
-    result = compute_similarity(batches, method=args.method)
-    expected_blocks = getattr(bundle.model.config, "num_hidden_layers", None)
-    if expected_blocks is not None and result.n_layers != expected_blocks + 1:
-        raise AssertionError(
-            f"Expected {expected_blocks+1} hidden states; got {result.n_layers}. "
-            "Confirm model-family hidden state semantics."
+    if head_run:
+        analysis_device = "cpu" if args.head_analysis_device == "cpu" else None
+        result = compute_head_divergence(
+            iter_attention_examples(bundle, texts, batch_size=args.batch_size,
+                                    max_length=args.max_length, max_queries=args.max_queries,
+                                    analysis_device=analysis_device),
+            head_chunk=args.head_chunk, query_chunk=args.query_chunk)
+        labels = [f"L{layer} H{head}" for layer in range(result.n_layers)
+                  for head in range(result.heads_per_layer)]
+    else:
+        batches = iter_hidden_state_batches(
+            bundle, texts, batch_size=args.batch_size, max_length=args.max_length
         )
+        result = compute_similarity(batches, method=args.method)
+        expected_blocks = getattr(bundle.model.config, "num_hidden_layers", None)
+        if expected_blocks is not None and result.n_layers != expected_blocks + 1:
+            raise AssertionError(
+                f"Expected {expected_blocks+1} hidden states; got {result.n_layers}. "
+                "Confirm model-family hidden state semantics."
+            )
+        labels = ["embeddings"] + [f"block_{i}" for i in range(1, result.n_layers)]
 
     evaluation = None
     if args.evaluate:
@@ -114,8 +142,9 @@ def run(args: argparse.Namespace) -> dict:
     save_similarity_heatmap(
         array, output / "heatmap.png",
         title=f"{args.model_id}, {args.task}, {args.method}, n={result.n_examples}",
-        vmin=args.vmin if args.vmin is not None else (0.0 if args.method == "linear_cka" else -1.0),
-        colorbar_label="Linear CKA (mean-pooled examples)" if args.method == "linear_cka" else "Mean per-example cosine similarity",
+        vmin=args.vmin if args.vmin is not None else (0.0 if args.method in ("linear_cka", "js_divergence") else -1.0),
+        colorbar_label=("Mean Jensen–Shannon divergence (bits)" if head_run else "Linear CKA (mean-pooled examples)" if args.method == "linear_cka" else "Mean per-example cosine similarity"),
+        **({"heads_per_layer": result.heads_per_layer} if head_run else {}),
     )
 
     report = {
@@ -129,7 +158,7 @@ def run(args: argparse.Namespace) -> dict:
         "sample_mode": args.sample_mode,
         "seed": args.seed,
         "sampling": sampling_metadata(args.task, args.sample_mode),
-        "cosine_compute_dtype": "float64" if args.method != "linear_cka" else None,
+        "cosine_compute_dtype": "float64" if args.method in ("flatten_cosine", "mean_pool_cosine") else None,
         "input_fields": fields,
         "n_examples": result.n_examples,
         "n_hidden_states": result.n_layers,
@@ -144,12 +173,25 @@ def run(args: argparse.Namespace) -> dict:
         "token_length_max": result.token_length_max,
         "token_length_mean": result.token_length_mean,
         "device": str(bundle.device),
+        "requested_dtype": args.dtype,
         "dtype": str(bundle.dtype),
-        "labels": ["embeddings"] + [f"block_{i}" for i in range(1, result.n_layers)],
+        "labels": labels,
         "outputs": {"matrix_numpy": "similarity.npy", "heatmap": "heatmap.png"},
     }
+    if head_run:
+        report.pop("n_hidden_states")
+        report.update(stage="milestone5a_head_attention_divergence", kind="head",
+                      n_attention_layers=result.n_layers, heads_per_layer=result.heads_per_layer,
+                      n_heads=result.n_heads, representation="attention_probability_rows",
+                      aggregation="mean_query_jsd_then_mean_examples",
+                      max_queries=args.max_queries, n_queries=result.n_queries,
+                      query_selection="all_valid_queries" if args.max_queries == 0 else "equal_width_bin_midpoints",
+                      attention_backend="eager", js_log_base=2,
+                      head_chunk=args.head_chunk, query_chunk=args.query_chunk,
+                      head_analysis_device=(str(bundle.device) if args.head_analysis_device == "auto" and str(bundle.device).startswith("cuda") else "cpu"),
+                      js_compute_dtype="float32", js_accumulator_dtype="float64")
     if evaluation is not None:
-        report["stage"] = "milestone4_similarity_and_evaluation"
+        report["stage"] = "milestone5a_head_attention_and_evaluation" if head_run else "milestone4_similarity_and_evaluation"
         report["evaluation"] = evaluation
         report["outputs"]["evaluation"] = "evaluation.json"
         (output / "evaluation.json").write_text(json.dumps(evaluation, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -165,7 +207,9 @@ def run(args: argparse.Namespace) -> dict:
 
     max_asymmetry = float(np.max(np.abs(array - array.T)))
     diagonal = np.diag(array)
-    print(f"Similarity: {result.n_layers}x{result.n_layers}, {result.n_examples} examples")
+    print(f"{'Head divergence' if head_run else 'Similarity'}: {array.shape[0]}x{array.shape[1]}, {result.n_examples} examples")
+    if head_run:
+        print(f"Attention layout: {result.n_layers} layers x {result.heads_per_layer} heads; {result.n_queries} query rows across examples")
     print(f"Diagonal range: {diagonal.min():.6f} .. {diagonal.max():.6f}")
     print(f"Max asymmetry: {max_asymmetry:.2e}")
     print(f"Saved: {output / 'heatmap.png'}; {output / 'similarity.npy'}")

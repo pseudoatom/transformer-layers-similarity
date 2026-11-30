@@ -9,6 +9,7 @@ METHODS = {
     'flatten_cosine': ('cosine', 'flattened_tokens'),
     'mean_pool_cosine': ('cosine', 'masked_mean'),
     'linear_cka': ('linear_cka', 'masked_mean'),
+    'js_divergence': ('js_divergence', 'attention_query_rows'),
 }
 # Legacy FP32 cosine dot products have shown overshoots of about 2e-5.
 REPAIR_TOL = 1e-4
@@ -25,7 +26,7 @@ def sampling_metadata(task, mode):
 
 def prepare_matrix(matrix, metric):
     """Reject substantive errors; symmetrize/clip only tiny numerical deviations."""
-    if metric not in ('cosine', 'linear_cka'):
+    if metric not in ('cosine', 'linear_cka', 'js_divergence'):
         raise ValueError(f'Unsupported metric: {metric}')
     x = np.asarray(matrix, dtype=np.float64)
     if x.ndim != 2 or x.shape[0] != x.shape[1] or not 2 <= x.shape[0] <= 512:
@@ -37,9 +38,12 @@ def prepare_matrix(matrix, metric):
         raise ValueError('Similarity outside metric range beyond repair tolerance')
     if np.max(np.abs(x - x.T)) > REPAIR_TOL:
         raise ValueError('Matrix asymmetry exceeds repair tolerance')
-    if np.max(np.abs(np.diag(x) - 1)) > REPAIR_TOL:
-        raise ValueError('Self-similarity differs from 1 beyond repair tolerance')
+    expected_diag = 0 if metric == 'js_divergence' else 1
+    if np.max(np.abs(np.diag(x) - expected_diag)) > REPAIR_TOL:
+        raise ValueError(f'Diagonal differs from {expected_diag} beyond repair tolerance')
     cleaned = np.clip((x + x.T) / 2, lower, 1)
+    if metric == 'js_divergence':
+        np.fill_diagonal(cleaned, 0)
     return cleaned, float(np.max(np.abs(cleaned - x)))
 
 
@@ -54,8 +58,12 @@ def build_atlas_run(report, matrix):
     cleaned, correction = prepare_matrix(matrix, metric)
     task = report['task']
     count = report['n_examples']
-    if report['n_hidden_states'] != cleaned.shape[0]:
-        raise ValueError('Matrix size differs from manifest hidden-state count')
+    head_run = method == 'js_divergence'
+    size_key = 'n_heads' if head_run else 'n_hidden_states'
+    if report[size_key] != cleaned.shape[0] or len(report['labels']) != cleaned.shape[0]:
+        raise ValueError('Matrix size differs from manifest or label count')
+    if head_run and report['n_attention_layers'] * report['heads_per_layer'] != cleaned.shape[0]:
+        raise ValueError('Head layout differs from matrix size')
     sampling = report.get('sampling')
     legacy = sampling is None
     if legacy:
@@ -83,12 +91,15 @@ def build_atlas_run(report, matrix):
         'export_repair_tolerance': REPAIR_TOL,
         'hidden_state_note': 'Labels follow returned hidden-state indices; final state may include model final normalization.',
     }
+    if head_run:
+        notes.pop('hidden_state_note')
+        notes['attention'] = {k: report.get(k) for k in ('n_attention_layers', 'heads_per_layer', 'n_heads', 'max_queries', 'n_queries', 'query_selection', 'attention_backend', 'js_log_base', 'head_analysis_device', 'js_compute_dtype', 'js_accumulator_dtype')}
     provenance = {k: report.get(k) for k in ('created_utc', 'requested_revision', 'resolved_revision', 'input_sha256', 'device', 'dtype', 'input_fields', 'cosine_compute_dtype')}
     # Atlas stores one primary accuracy field; retain all evaluation details in notes.
     payload = {
         'schema_version': 1,
-        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})",
-        'model': report['model_id'], 'task': task, 'kind': 'layer',
+        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})" + (f" q={report.get('max_queries')}" if head_run else ''),
+        'model': report['model_id'], 'task': task, 'kind': 'head' if head_run else 'layer',
         'metric': metric, 'pooling': pooling, 'sample_count': count,
         'split': sampling.get('split', ''), 'seed': sampling.get('sampling_seed'),
         'max_tokens': report.get('max_length'), 'accuracy': accuracy,

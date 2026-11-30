@@ -53,6 +53,7 @@ def load_model(
     device: str = "auto",
     dtype: str = "auto",
     revision: str | None = None,
+    attn_implementation: str | None = None,
 ) -> ModelBundle:
     """Load a Hugging Face model and tokenizer for frozen inference.
 
@@ -84,7 +85,10 @@ def load_model(
     tokenizer.padding_side = "right"  # mask padded tokens during analysis
 
     model_class = AutoModelForCausalLM if model_kind == "causal_lm" else AutoModel
-    model = model_class.from_pretrained(model_id, dtype=torch_dtype, **common)
+    model_kwargs = dict(common)
+    if attn_implementation is not None:
+        model_kwargs["attn_implementation"] = attn_implementation
+    model = model_class.from_pretrained(model_id, dtype=torch_dtype, **model_kwargs)
     model.to(torch_device)
     model.requires_grad_(False)
     model.eval()
