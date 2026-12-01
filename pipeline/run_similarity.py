@@ -19,7 +19,7 @@ from .attention import compute_head_divergence, iter_attention_examples
 from .data import get_input_text, load_examples
 from .head_outputs import HEAD_OUTPUT_METHODS, iter_head_output_batches, resolve_head_layout
 from .extraction import iter_hidden_state_batches
-from .evaluation import evaluate
+from .evaluation import evaluate, SUPPORTED_EVAL_TASKS
 from .export import sampling_metadata
 from .models import load_model
 from .similarity import SUPPORTED_METHODS, compute_similarity
@@ -50,8 +50,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--diagnose-lengths", action="store_true", help="Measure untruncated token lengths")
     parser.add_argument("--evaluate", action="store_true", help="Also score benchmark targets using the same model and sample selection")
     parser.add_argument("--eval-context-field", default=None, help="Field containing only the context, without the target or answer choices")
-    parser.add_argument("--eval-answer-field", default=None, help="Target text (LAMBADA) or zero-based choice index (HellaSwag)")
+    parser.add_argument("--eval-answer-field", default=None, help="Target text (LAMBADA/GSM8K) or zero-based choice index (multiple choice)")
     parser.add_argument("--eval-choices-field", default="choices")
+    parser.add_argument("--eval-max-new-tokens", type=int, default=32, help="GSM8K direct-answer generation budget")
     parser.add_argument("--export-atlas", action="store_true", help="Also write validated Layer Atlas JSON")
     return parser.parse_args(argv)
 
@@ -77,8 +78,8 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("samples must be positive")
     if args.evaluate and (not args.eval_context_field or not args.eval_answer_field):
         raise ValueError("--evaluate requires --eval-context-field and --eval-answer-field; inspect benchmark records first")
-    if args.evaluate and (args.model_kind != "causal_lm" or args.task not in ("lambada", "hellaswag")):
-        raise ValueError("Evaluation currently supports causal LMs on lambada and hellaswag only")
+    if args.evaluate and (args.model_kind != "causal_lm" or args.task not in SUPPORTED_EVAL_TASKS):
+        raise ValueError("Evaluation requires a causal LM and supported decoder task")
     jsd_run = args.method == "js_divergence"
     output_head_run = args.method in HEAD_OUTPUT_METHODS
     head_run = jsd_run or output_head_run
@@ -146,10 +147,13 @@ def run(args: argparse.Namespace) -> dict:
         labels = ["embeddings"] + [f"block_{i}" for i in range(1, result.n_layers)]
 
     evaluation = None
+    evaluation_examples = None
     if args.evaluate:
         evaluation = evaluate(bundle, examples, task=args.task,
                               context_field=args.eval_context_field, answer_field=args.eval_answer_field,
-                              choices_field=args.eval_choices_field, max_length=args.max_length)
+                              choices_field=args.eval_choices_field, max_length=args.max_length,
+                              max_new_tokens=args.eval_max_new_tokens, include_examples=True)
+        evaluation_examples = evaluation.pop("per_example")
         print(f"Evaluation: {evaluation['n_evaluated']}/{evaluation['n_requested']}; accuracy={evaluation['accuracy']:.4f}")
 
     array = result.matrix.numpy()
@@ -220,6 +224,8 @@ def run(args: argparse.Namespace) -> dict:
         report["stage"] = ("milestone5b_head_output_and_evaluation" if output_head_run else
                            "milestone5a_head_attention_and_evaluation" if jsd_run else "milestone4_similarity_and_evaluation")
         report["evaluation"] = evaluation
+        report["outputs"]["evaluation_examples"] = "evaluation_examples.json"
+        (output / "evaluation_examples.json").write_text(json.dumps(evaluation_examples, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         report["outputs"]["evaluation"] = "evaluation.json"
         (output / "evaluation.json").write_text(json.dumps(evaluation, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     (output / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

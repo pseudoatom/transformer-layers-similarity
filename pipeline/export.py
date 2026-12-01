@@ -82,8 +82,11 @@ def build_atlas_run(report, matrix):
         if not 0 < evaluation['n_evaluated'] <= count:
             raise ValueError('Invalid evaluation coverage')
         accuracy = evaluation['accuracy']
-        if task == 'hellaswag':
-            chance = 0.25  # evaluator requires exactly four candidates
+        chance = evaluation.get('chance_accuracy')
+        if chance is None and task == 'hellaswag':
+            chance = 0.25  # legacy evaluation requires exactly four candidates
+        if chance is None and task == 'winogrande':
+            chance = 0.5
     notes = {
         'sample_mode': report.get('sample_mode'),
         'sampling_metadata_source': 'current benchmarks/samples.json (legacy run; not independently verified)' if legacy else 'recorded at inference',

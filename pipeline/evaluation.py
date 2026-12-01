@@ -2,6 +2,8 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
+import re
+from decimal import Decimal
 import torch
 
 
@@ -35,11 +37,19 @@ def encode_pair(tokenizer, context: str, continuation: str, max_length: int):
     return ids, len(p)
 
 
+SUPPORTED_EVAL_TASKS = ("lambada", "hellaswag", "arc_challenge", "winogrande", "gsm8k")
+
+
 @torch.inference_mode()
 def score_continuation(bundle, context: str, continuation: str, max_length: int) -> ContinuationScore:
     if bundle.model_kind != 'causal_lm':
         raise ValueError('Continuation scoring requires a causal_lm model')
     ids, start = encode_pair(bundle.tokenizer, context, continuation, max_length)
+    return score_encoded(bundle, ids, start)
+
+
+@torch.inference_mode()
+def score_encoded(bundle, ids, start):
     x = torch.tensor([ids], device=bundle.device, dtype=torch.long)
     # Position t predicts token t+1. Never score the context itself.
     logits = bundle.model(input_ids=x[:, :-1], attention_mask=torch.ones_like(x[:, :-1]),
@@ -71,49 +81,124 @@ def _label_index(value, n):
     return i
 
 
-def evaluate(bundle, examples: Sequence, *, task: str, context_field: str,
-             answer_field: str, choices_field: str = 'choices', max_length: int = 512) -> dict:
-    """LAMBADA target-token PPL/exact match or HellaSwag completion ranking.
+def winogrande_pairs(prompt, choices):
+    """Fill the blank, then score ONLY the unchanged right-hand suffix."""
+    if not isinstance(prompt, str) or prompt.count('_') != 1:
+        raise ValueError('WinoGrande prompt must have exactly one blank')
+    left, right = prompt.split('_')
+    if not right.strip():
+        raise ValueError('WinoGrande requires a nonempty right-hand suffix')
+    return [(left + option, right) for option in choices]
 
-    Over-length examples are skipped in their entirety and counted. Schema errors fail.
-    HellaSwag reports raw and token-length-normalized accuracy (not harness acc_norm).
-    """
-    if task not in ('lambada', 'hellaswag'):
-        raise ValueError('Evaluation currently supports lambada and hellaswag only')
+
+def encode_exact_pair(tokenizer, context, suffix, max_length):
+    # Preserve the source sentence, including punctuation touching the blank.
+    prefix = context.rstrip()
+    suffix = context[len(prefix):] + suffix
+    p = tokenizer.encode(prefix, add_special_tokens=False)
+    ids = tokenizer.encode(prefix + suffix, add_special_tokens=False)
+    if not p or ids[:len(p)] != p or len(ids) <= len(p):
+        raise ValueError('Unstable WinoGrande tokenizer boundary; inspect filled sentence')
+    if len(ids) > max_length:
+        raise TooLong(f'{len(ids)} tokens exceed evaluation cap {max_length}')
+    return ids, len(p)
+
+
+_NUMBER = re.compile(r'^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$')
+
+
+def parse_numeric_answer(text):
+    """Direct-answer protocol: first nonempty line, optional explicit answer prefix."""
+    line = next((line.strip() for line in text.splitlines() if line.strip()), '')
+    line = re.sub(r'^(?:####\s*|(?:the\s+)?answer\s*(?:is\s+|:\s*))', '', line, flags=re.I)
+    line = line.strip().removesuffix('.').strip()
+    if not _NUMBER.fullmatch(line):
+        return None
+    return Decimal(line.replace(',', ''))
+
+
+@torch.inference_mode()
+def generate_direct_answer(bundle, context, max_length, max_new_tokens):
+    ids = bundle.tokenizer.encode(context, add_special_tokens=False)
+    if not ids:
+        raise ValueError('Empty GSM8K prompt')
+    if len(ids) + max_new_tokens > max_length:
+        raise TooLong('Prompt plus requested generation budget exceeds evaluation cap')
+    x = torch.tensor([ids], device=bundle.device, dtype=torch.long)
+    output = bundle.model.generate(input_ids=x, attention_mask=torch.ones_like(x),
+                                   max_new_tokens=max_new_tokens, do_sample=False,
+                                   num_beams=1, use_cache=False,
+                                   return_dict_in_generate=False,
+                                   pad_token_id=bundle.tokenizer.pad_token_id)
+    if output.ndim != 2 or output.shape[0] != 1 or output.shape[1] < len(ids) or not torch.equal(output[0,:len(ids)], x[0]):
+        raise ValueError('Unexpected generated token sequence')
+    return bundle.tokenizer.decode(output[0,len(ids):].tolist(), skip_special_tokens=True)
+
+
+def evaluate(bundle, examples: Sequence, *, task: str, context_field: str,
+             answer_field: str, choices_field: str = 'choices', max_length: int = 512,
+             max_new_tokens: int = 32, include_examples: bool = False) -> dict:
+    """Zero-shot scoring with explicit task protocols and optional per-example outcomes."""
+    if task not in SUPPORTED_EVAL_TASKS:
+        raise ValueError(f'Unsupported evaluation task: {task}')
     if bundle.model_kind != 'causal_lm':
         raise ValueError('Evaluation currently supports causal LMs only')
+    if max_new_tokens < 1:
+        raise ValueError('max_new_tokens must be positive')
     bundle.model.eval()
-    correct = normalized_correct = evaluated = tokens = 0
-    total_ll = 0.0
-    skipped = []
+    correct = normalized_correct = evaluated = tokens = unparsed = 0
+    total_ll = chance_sum = 0.0
+    skipped, outcomes = [], []
     for i, row in enumerate(examples):
         context = _get(row, context_field)
         answer = _get(row, answer_field)
-        if task == 'lambada':
-            candidates = [answer]
-            gold = 0
-        else:
-            candidates = _get(row, choices_field)
-            if not isinstance(candidates, (list, tuple)) or len(candidates) != 4 or any(not isinstance(c, str) or not c.strip() for c in candidates):
-                raise ValueError('HellaSwag choices must contain four nonempty completion strings')
-            gold = _label_index(answer, len(candidates))
+        outcome = {'sample_position': i, 'idx': row.get('idx'), 'status': 'evaluated'}
         try:
-            # Preflight all choices to avoid evaluating partial multiple-choice items.
-            for choice in candidates:
-                encode_pair(bundle.tokenizer, context, choice, max_length)
-            scores = [score_continuation(bundle, context, c, max_length) for c in candidates]
+            if task == 'gsm8k':
+                gold_num = parse_numeric_answer(answer)
+                if gold_num is None:
+                    raise ValueError(f'Unparseable GSM8K gold answer: {answer!r}')
+                generated = generate_direct_answer(bundle, context, max_length, max_new_tokens)
+                pred = parse_numeric_answer(generated)
+                unparsed += pred is None
+                hit = pred is not None and pred == gold_num
+                outcome.update(correct=hit, prediction=str(pred) if pred is not None else None,
+                               generated=generated, target=str(gold_num))
+            elif task == 'lambada':
+                score = score_continuation(bundle, context, answer, max_length)
+                hit = score.greedy_exact
+                tokens += score.n_tokens
+                total_ll += score.log_likelihood
+                outcome.update(correct=hit, target_tokens=score.n_tokens,
+                               target_log_likelihood=score.log_likelihood)
+            else:
+                choices = _get(row, choices_field)
+                if not isinstance(choices, (list, tuple)) or len(choices) < 2 or any(not isinstance(c,str) or not c.strip() for c in choices):
+                    raise ValueError('Multiple-choice tasks require at least two nonempty choices')
+                expected = {'hellaswag':4, 'winogrande':2}.get(task)
+                if expected is not None and len(choices) != expected:
+                    raise ValueError(f'{task} requires {expected} choices')
+                gold = _label_index(answer, len(choices))
+                if task == 'winogrande':
+                    pairs = winogrande_pairs(context, choices)
+                    encoded = [encode_exact_pair(bundle.tokenizer, p, s, max_length) for p,s in pairs]
+                else:
+                    encoded = [encode_pair(bundle.tokenizer, context, c, max_length) for c in choices]
+                scores = [score_encoded(bundle, ids, start) for ids,start in encoded]
+                pred = max(range(len(scores)), key=lambda j: scores[j].log_likelihood)
+                norm_pred = max(range(len(scores)), key=lambda j: scores[j].log_likelihood / scores[j].n_tokens)
+                hit = pred == gold
+                normalized_correct += norm_pred == gold
+                chance_sum += 1 / len(choices)
+                outcome.update(correct=hit, normalized_correct=norm_pred == gold,
+                               predicted_label=pred, normalized_predicted_label=norm_pred, gold_label=gold)
         except TooLong:
             skipped.append(i)
+            outcomes.append({**outcome, 'status':'skipped_too_long', 'correct':None})
             continue
         evaluated += 1
-        if task == 'lambada':
-            score = scores[0]
-            correct += score.greedy_exact
-            tokens += score.n_tokens
-            total_ll += score.log_likelihood
-        else:
-            correct += max(range(len(scores)), key=lambda j: scores[j].log_likelihood) == gold
-            normalized_correct += max(range(len(scores)), key=lambda j: scores[j].log_likelihood / scores[j].n_tokens) == gold
+        correct += hit
+        outcomes.append(outcome)
     if evaluated == 0:
         raise ValueError('No examples evaluated; inspect context and evaluation length limit')
     report = {'task': task, 'n_requested': len(examples), 'n_evaluated': evaluated,
@@ -124,8 +209,17 @@ def evaluate(bundle, examples: Sequence, *, task: str, context_field: str,
     if task == 'lambada':
         report.update(accuracy_definition='greedy exact target token sequence', target_tokens=tokens,
                       target_mean_nll=-total_ll / tokens, target_perplexity=math.exp(-total_ll / tokens))
+    elif task == 'gsm8k':
+        report.update(protocol='zero_shot_greedy_direct_numeric_first_line',
+                      accuracy_definition='exact numeric match; unparseable predictions count as incorrect',
+                      max_new_tokens=max_new_tokens, n_unparseable=unparsed)
     else:
         report.update(choices_field=choices_field, accuracy_definition='maximum summed continuation log likelihood',
                       token_normalized_accuracy=normalized_correct / evaluated,
-                      n_token_normalized_correct=int(normalized_correct))
+                      n_token_normalized_correct=int(normalized_correct), chance_accuracy=chance_sum/evaluated)
+        if task == 'winogrande':
+            report.update(protocol='zero_shot_filled_blank_suffix_log_likelihood',
+                          accuracy_definition='maximum summed right-hand suffix log likelihood')
+    if include_examples:
+        report['per_example'] = outcomes
     return report
