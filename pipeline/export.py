@@ -10,6 +10,9 @@ METHODS = {
     'mean_pool_cosine': ('cosine', 'masked_mean'),
     'linear_cka': ('linear_cka', 'masked_mean'),
     'js_divergence': ('js_divergence', 'attention_query_rows'),
+    'head_flatten_cosine': ('cosine', 'flattened_tokens'),
+    'head_mean_pool_cosine': ('cosine', 'masked_mean'),
+    'head_linear_cka': ('linear_cka', 'masked_mean'),
 }
 # Legacy FP32 cosine dot products have shown overshoots of about 2e-5.
 REPAIR_TOL = 1e-4
@@ -58,7 +61,7 @@ def build_atlas_run(report, matrix):
     cleaned, correction = prepare_matrix(matrix, metric)
     task = report['task']
     count = report['n_examples']
-    head_run = method == 'js_divergence'
+    head_run = method == 'js_divergence' or method.startswith('head_')
     size_key = 'n_heads' if head_run else 'n_hidden_states'
     if report[size_key] != cleaned.shape[0] or len(report['labels']) != cleaned.shape[0]:
         raise ValueError('Matrix size differs from manifest or label count')
@@ -94,11 +97,13 @@ def build_atlas_run(report, matrix):
     if head_run:
         notes.pop('hidden_state_note')
         notes['attention'] = {k: report.get(k) for k in ('n_attention_layers', 'heads_per_layer', 'n_heads', 'max_queries', 'n_queries', 'query_selection', 'attention_backend', 'js_log_base', 'head_analysis_device', 'js_compute_dtype', 'js_accumulator_dtype')}
+    if method.startswith('head_'):
+        notes['attention'].update({k: report.get(k) for k in ('head_dim', 'head_output_adapter', 'pooling')})
     provenance = {k: report.get(k) for k in ('created_utc', 'requested_revision', 'resolved_revision', 'input_sha256', 'device', 'dtype', 'input_fields', 'cosine_compute_dtype')}
     # Atlas stores one primary accuracy field; retain all evaluation details in notes.
     payload = {
         'schema_version': 1,
-        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})" + (f" q={report.get('max_queries')}" if head_run else ''),
+        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})" + (f" q={report.get('max_queries')}" if method == 'js_divergence' else ''),
         'model': report['model_id'], 'task': task, 'kind': 'head' if head_run else 'layer',
         'metric': metric, 'pooling': pooling, 'sample_count': count,
         'split': sampling.get('split', ''), 'seed': sampling.get('sampling_seed'),
