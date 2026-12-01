@@ -160,7 +160,7 @@ def run(args: argparse.Namespace) -> dict:
         array, output / "heatmap.png",
         title=f"{args.model_id}, {args.task}, {args.method}, n={result.n_examples}",
         vmin=args.vmin if args.vmin is not None else (0.0 if args.method in ("linear_cka", "js_divergence", "head_linear_cka") else -1.0),
-        colorbar_label=("Mean Jensen–Shannon divergence (bits)" if jsd_run else "Linear CKA (mean-pooled examples)" if args.method in ("linear_cka", "head_linear_cka") else "Mean per-example cosine similarity"),
+        colorbar_label=("Mean Jensen–Shannon divergence (bits)" if jsd_run else "Linear CKA (mean-pooled examples)" if args.method in ("linear_cka", "head_linear_cka") else "Dataset-mean-centered cosine" if args.method.removeprefix("head_") == "centered_cosine" else "Mean per-example cosine similarity"),
         **({"heads_per_layer": layout_heads} if head_run else {}),
     )
 
@@ -175,7 +175,7 @@ def run(args: argparse.Namespace) -> dict:
         "sample_mode": args.sample_mode,
         "seed": args.seed,
         "sampling": sampling_metadata(args.task, args.sample_mode),
-        "cosine_compute_dtype": "float64" if args.method.removeprefix("head_") in ("flatten_cosine", "mean_pool_cosine") else None,
+        "cosine_compute_dtype": "float64" if args.method.removeprefix("head_") in ("flatten_cosine", "mean_pool_cosine", "centered_cosine") else None,
         "input_fields": fields,
         "n_examples": result.n_examples,
         "n_hidden_states": result.n_layers,
@@ -183,7 +183,7 @@ def run(args: argparse.Namespace) -> dict:
         "input_sha256": hashlib.sha256(json.dumps(texts, ensure_ascii=False).encode("utf-8")).hexdigest(),
         "length_diagnostics": length_diagnostics,
         "representation": "valid_tokens_flattened" if args.method == "flatten_cosine" else "masked_mean_pool",
-        "aggregation": "dataset_level_centered_gram" if args.method == "linear_cka" else "mean_per_example_cosine",
+        "aggregation": "dataset_level_centered_gram" if args.method == "linear_cka" else "mean_per_example_cosine_after_dataset_centering" if args.method == "centered_cosine" else "mean_per_example_cosine",
         "batch_size": args.batch_size,
         "max_length": args.max_length,
         "token_length_min": result.token_length_min,
@@ -215,7 +215,7 @@ def run(args: argparse.Namespace) -> dict:
                       head_output_adapter=layout.adapter, attention_backend="eager",
                       representation="pre_output_projection_head_vectors",
                       pooling="flattened_tokens" if args.method == "head_flatten_cosine" else "masked_mean",
-                      aggregation="dataset_level_centered_gram" if args.method == "head_linear_cka" else "mean_per_example_cosine")
+                      aggregation="dataset_level_centered_gram" if args.method == "head_linear_cka" else "mean_per_example_cosine_after_dataset_centering" if args.method == "head_centered_cosine" else "mean_per_example_cosine")
     if evaluation is not None:
         report["stage"] = ("milestone5b_head_output_and_evaluation" if output_head_run else
                            "milestone5a_head_attention_and_evaluation" if jsd_run else "milestone4_similarity_and_evaluation")

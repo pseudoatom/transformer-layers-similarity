@@ -11,7 +11,7 @@ from .extraction import HiddenStateBatch
 
 
 COSINE_METHODS = ("flatten_cosine", "mean_pool_cosine")
-SUPPORTED_METHODS = (*COSINE_METHODS, "linear_cka")
+SUPPORTED_METHODS = (*COSINE_METHODS, "centered_cosine", "linear_cka")
 
 
 @dataclass(frozen=True)
@@ -86,8 +86,8 @@ def compute_similarity(
     if method not in SUPPORTED_METHODS:
         raise ValueError(f"Unknown method {method!r}; choose from {SUPPORTED_METHODS}")
 
-    if method == "linear_cka":
-        return _compute_cka(batches)
+    if method in ("linear_cka", "centered_cosine"):
+        return _compute_pooled_similarity(batches, method)
 
     total: torch.Tensor | None = None
     n_examples = 0
@@ -160,7 +160,31 @@ def linear_cka_matrix(representations: torch.Tensor) -> torch.Tensor:
     return ((matrix + matrix.T) / 2).clamp(0, 1)
 
 
-def _compute_cka(batches: Iterable[HiddenStateBatch]) -> SimilarityResult:
+def centered_cosine_matrix(representations: torch.Tensor) -> torch.Tensor:
+    """Mean per-example cosine after subtracting each layer's dataset mean.
+
+    Input [layers, examples, features]. Center over examples, not features.
+    Undefined zero-centered vectors are rejected instead of forcing a diagonal.
+    """
+    if representations.ndim != 3 or representations.shape[0] == 0 or representations.shape[2] == 0:
+        raise ValueError("Expected [layers, examples, features]")
+    if representations.shape[1] < 3:
+        raise ValueError("Centered cosine requires at least three examples")
+    x = representations.detach().to(device="cpu", dtype=torch.float64)
+    if not torch.isfinite(x).all():
+        raise ValueError("Non-finite centered cosine representations")
+    x = x - x.mean(dim=1, keepdim=True)
+    norms = torch.linalg.vector_norm(x, dim=-1, keepdim=True)
+    if (norms <= 1e-12).any():
+        raise ValueError("Centered cosine undefined for a zero centered vector")
+    unit = x / norms
+    # Flatten the normalized example vectors, then average their dot products.
+    flat = unit.flatten(1)
+    matrix = (flat @ flat.T) / x.shape[1]
+    return ((matrix + matrix.T) / 2).clamp(-1, 1)
+
+
+def _compute_pooled_similarity(batches: Iterable[HiddenStateBatch], method: str) -> SimilarityResult:
     # Keep one vector per example per layer, not all token-level activations.
     chunks = []
     lengths = []
@@ -178,7 +202,7 @@ def _compute_cka(batches: Iterable[HiddenStateBatch]) -> SimilarityResult:
             raise ValueError("Layer count changed between batches")
         for idx in batch.sample_indices:
             if idx in seen:
-                raise ValueError("Duplicate sample index in CKA stream")
+                raise ValueError("Duplicate sample index in pooled similarity stream")
             seen.add(idx)
         count = mask.sum(dim=1)
         if torch.any(count == 0):
@@ -194,6 +218,7 @@ def _compute_cka(batches: Iterable[HiddenStateBatch]) -> SimilarityResult:
     if not chunks:
         raise ValueError("No examples were processed")
     representations = torch.cat(chunks, dim=1)
-    matrix = linear_cka_matrix(representations)
-    return SimilarityResult(matrix, len(lengths), matrix.shape[0], "linear_cka",
+    matrix = (linear_cka_matrix(representations) if method == "linear_cka"
+              else centered_cosine_matrix(representations))
+    return SimilarityResult(matrix, len(lengths), matrix.shape[0], method,
                             min(lengths), max(lengths), sum(lengths) / len(lengths))

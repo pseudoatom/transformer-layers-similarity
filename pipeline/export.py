@@ -9,6 +9,8 @@ METHODS = {
     'flatten_cosine': ('cosine', 'flattened_tokens'),
     'mean_pool_cosine': ('cosine', 'masked_mean'),
     'linear_cka': ('linear_cka', 'masked_mean'),
+    'centered_cosine': ('centered_cosine', 'masked_mean'),
+    'head_centered_cosine': ('centered_cosine', 'masked_mean'),
     'js_divergence': ('js_divergence', 'attention_query_rows'),
     'head_flatten_cosine': ('cosine', 'flattened_tokens'),
     'head_mean_pool_cosine': ('cosine', 'masked_mean'),
@@ -29,14 +31,14 @@ def sampling_metadata(task, mode):
 
 def prepare_matrix(matrix, metric):
     """Reject substantive errors; symmetrize/clip only tiny numerical deviations."""
-    if metric not in ('cosine', 'linear_cka', 'js_divergence'):
+    if metric not in ('cosine', 'centered_cosine', 'linear_cka', 'js_divergence'):
         raise ValueError(f'Unsupported metric: {metric}')
     x = np.asarray(matrix, dtype=np.float64)
     if x.ndim != 2 or x.shape[0] != x.shape[1] or not 2 <= x.shape[0] <= 512:
         raise ValueError('Expected square matrix with 2–512 rows')
     if not np.isfinite(x).all():
         raise ValueError('Non-finite similarity matrix')
-    lower = -1 if metric == 'cosine' else 0
+    lower = -1 if metric in ('cosine', 'centered_cosine') else 0
     if x.min() < lower - REPAIR_TOL or x.max() > 1 + REPAIR_TOL:
         raise ValueError('Similarity outside metric range beyond repair tolerance')
     if np.max(np.abs(x - x.T)) > REPAIR_TOL:

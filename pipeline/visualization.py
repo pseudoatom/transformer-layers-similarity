@@ -17,6 +17,7 @@ def save_similarity_heatmap(
     vmax: float = 1.0,
     colorbar_label: str = "Mean per-example cosine similarity",
     heads_per_layer: int | None = None,
+    cmap: str = "viridis",
 ) -> None:
     """Save a layer similarity heatmap; includes embedding output as layer 0."""
     array = np.asarray(matrix, dtype=np.float64)
@@ -30,7 +31,7 @@ def save_similarity_heatmap(
     count = array.shape[0]
     fig, ax = plt.subplots(figsize=(8, 7), constrained_layout=True)
     # Set vmin explicitly when comparing matrices across experiments.
-    image = ax.imshow(array, origin="upper", cmap="viridis", vmin=vmin, vmax=vmax)
+    image = ax.imshow(array, origin="upper", cmap=cmap, vmin=vmin, vmax=vmax)
     ax.set_title(title)
     ax.set_xlabel("Hidden-state index (0 = embeddings)")
     ax.set_ylabel("Hidden-state index (0 = embeddings)")
