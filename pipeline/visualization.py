@@ -18,6 +18,7 @@ def save_similarity_heatmap(
     colorbar_label: str = "Mean per-example cosine similarity",
     heads_per_layer: int | None = None,
     cmap: str = "viridis",
+    includes_embedding: bool = True,
 ) -> None:
     """Save a layer similarity heatmap; includes embedding output as layer 0."""
     array = np.asarray(matrix, dtype=np.float64)
@@ -33,8 +34,8 @@ def save_similarity_heatmap(
     # Set vmin explicitly when comparing matrices across experiments.
     image = ax.imshow(array, origin="upper", cmap=cmap, vmin=vmin, vmax=vmax)
     ax.set_title(title)
-    ax.set_xlabel("Hidden-state index (0 = embeddings)")
-    ax.set_ylabel("Hidden-state index (0 = embeddings)")
+    ax.set_xlabel("Hidden-state index (0 = embeddings)" if includes_embedding else "Transformer block (1-based)")
+    ax.set_ylabel("Hidden-state index (0 = embeddings)" if includes_embedding else "Transformer block (1-based)")
     step = 1 if count <= 15 else 2 if count <= 30 else max(1, count // 15)
     ticks = list(range(0, count, step))
     if ticks[-1] != count - 1:
@@ -52,8 +53,8 @@ def save_similarity_heatmap(
             ax.axvline(i * heads_per_layer - .5, color="white", alpha=.18, linewidth=.4)
             ax.axhline(i * heads_per_layer - .5, color="white", alpha=.18, linewidth=.4)
     else:
-        ax.set_xticks(ticks)
-        ax.set_yticks(ticks)
+        ax.set_xticks(ticks, ticks if includes_embedding else [i+1 for i in ticks])
+        ax.set_yticks(ticks, ticks if includes_embedding else [i+1 for i in ticks])
     fig.colorbar(image, ax=ax, label=colorbar_label)
     fig.savefig(output, dpi=180)
     plt.close(fig)

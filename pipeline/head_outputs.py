@@ -46,7 +46,21 @@ def _gpt_neox_layout(model):
     return HeadLayout(projections, heads, width // heads, "gpt_neox.attention.dense.input")
 
 
-HEAD_ADAPTERS = {"gpt_neox": _gpt_neox_layout}
+def _qwen2_layout(model):
+    config = model.config
+    base = getattr(model, "model", model)
+    heads = int(config.num_attention_heads)
+    dim = int(getattr(config, "head_dim", None) or config.hidden_size // heads)
+    projections = tuple(layer.self_attn.o_proj for layer in base.layers)
+    if heads < 1 or dim < 1 or len(projections) != config.num_hidden_layers or not projections:
+        raise ValueError("Invalid Qwen2 query-head layout")
+    if len({id(p) for p in projections}) != len(projections) or any(
+            not isinstance(p, torch.nn.Linear) or p.in_features != heads * dim for p in projections):
+        raise ValueError("Unexpected Qwen2 output projection layout")
+    return HeadLayout(projections, heads, dim, "qwen2.self_attn.o_proj.input")
+
+
+HEAD_ADAPTERS = {"gpt_neox": _gpt_neox_layout, "qwen2": _qwen2_layout}
 
 
 def resolve_head_layout(model):

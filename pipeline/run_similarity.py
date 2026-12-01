@@ -110,6 +110,8 @@ def run(args: argparse.Namespace) -> dict:
     if args.diagnose_lengths:
         length_diagnostics = diagnose_lengths(bundle.tokenizer, texts, args.max_length)
         print(f"Truncated examples: {length_diagnostics['n_truncated']}/{len(texts)}")
+    if head_run and getattr(bundle.model.config, "model_type", "") in ("qwen3_5", "qwen3_5_text"):
+        raise ValueError("Hybrid Qwen3.5 layers require a separate attention adapter; use layer similarity methods")
     if jsd_run:
         analysis_device = "cpu" if args.head_analysis_device == "cpu" else None
         result = compute_head_divergence(
@@ -138,7 +140,7 @@ def run(args: argparse.Namespace) -> dict:
             bundle, texts, batch_size=args.batch_size, max_length=args.max_length
         )
         result = compute_similarity(batches, method=args.method)
-        expected_blocks = getattr(bundle.model.config, "num_hidden_layers", None)
+        expected_blocks = getattr(getattr(bundle.model.config, "text_config", bundle.model.config), "num_hidden_layers", None)
         if expected_blocks is not None and result.n_layers != expected_blocks + 1:
             raise AssertionError(
                 f"Expected {expected_blocks+1} hidden states; got {result.n_layers}. "

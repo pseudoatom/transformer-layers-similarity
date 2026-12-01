@@ -60,6 +60,8 @@ def build_atlas_run(report, matrix):
     if method not in METHODS:
         raise ValueError(f'Unsupported similarity method: {method}')
     metric, pooling = METHODS[method]
+    if report.get("pooling") == "cls" and not method.startswith("head_"):
+        pooling = "cls"
     cleaned, correction = prepare_matrix(matrix, metric)
     task = report['task']
     count = report['n_examples']
@@ -95,9 +97,10 @@ def build_atlas_run(report, matrix):
         'aggregation': report.get('aggregation'),
         'length_diagnostics': report.get('length_diagnostics'),
         'evaluation': evaluation,
+        'analysis_details': {k: report[k] for k in ('condition', 'parent_evaluation', 'checkpoint_stage', 'training', 'source_model_id', 'source_revision', 'sample_indices', 'checkpoint_path', 'validation_metrics', 'correctness_field', 'parent_input_sha256') if k in report},
         'export_max_abs_correction': correction,
         'export_repair_tolerance': REPAIR_TOL,
-        'hidden_state_note': 'Labels follow returned hidden-state indices; final state may include model final normalization.',
+        'hidden_state_note': 'CLS maps exclude the embedding state; block labels are one-based.' if pooling == 'cls' else 'Labels follow returned hidden-state indices; final state may include model final normalization.',
     }
     if head_run:
         notes.pop('hidden_state_note')
@@ -108,7 +111,7 @@ def build_atlas_run(report, matrix):
     # Atlas stores one primary accuracy field; retain all evaluation details in notes.
     payload = {
         'schema_version': 1,
-        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})" + (f" q={report.get('max_queries')}" if method == 'js_divergence' else ''),
+        'name': f"{report['model_id']} {task} {method} n={count} ({report.get('sample_mode', 'unknown')})" + (f" q={report.get('max_queries')}" if method == 'js_divergence' else '') + (f" {report['condition']}" if report.get('condition') else ''),
         'model': report['model_id'], 'task': task, 'kind': 'head' if head_run else 'layer',
         'metric': metric, 'pooling': pooling, 'sample_count': count,
         'split': sampling.get('split', ''), 'seed': sampling.get('sampling_seed'),

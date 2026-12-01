@@ -36,6 +36,8 @@ def compare_runs(left, right, *, correlation_only=False):
                 'attention_backend', 'max_queries'):
         if a.get(key) != b.get(key):
             raise ValueError(f'Incompatible manifests: {key}')
+    if (a.get('pooling') == 'cls') != (b.get('pooling') == 'cls'):
+        raise ValueError('Incompatible pooling: CLS versus non-CLS')
     revision_a, revision_b = a.get('resolved_revision'), b.get('resolved_revision')
     if revision_a != revision_b or a.get('requested_revision') != b.get('requested_revision'):
         raise ValueError('Incompatible model revisions')
@@ -65,7 +67,7 @@ def compare_runs(left, right, *, correlation_only=False):
               'left_task': a['task'], 'right_task': b['task'], 'left_method': ma,
               'right_method': mb, 'n_examples_per_run': a['n_examples'],
               'n_distinct_pairs': len(vx), 'pearson_correlation': correlation,
-              'labels': a['labels'], 'warnings': warnings}
+              'labels': a['labels'], 'warnings': warnings, 'includes_embedding': a.get('pooling') != 'cls'}
     if correlation_only:
         return result, None, a.get('heads_per_layer')
     delta = x - y
@@ -91,7 +93,7 @@ def save_comparison(left, right, output, *, correlation_only=False, limit=None):
         save_similarity_heatmap(delta, output / 'difference.png',
             title=f"{report['left_task']}: {report['right_task']}, {report['left_method']}",
             vmin=-scale, vmax=scale, colorbar_label='Left minus right',
-            heads_per_layer=heads, cmap='RdBu_r')
+            heads_per_layer=heads, cmap='RdBu_r', includes_embedding=report['includes_embedding'])
     (output / 'comparison.json').write_text(json.dumps(report, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     return report
 

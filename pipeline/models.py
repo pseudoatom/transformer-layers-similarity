@@ -88,7 +88,19 @@ def load_model(
     model_kwargs = dict(common)
     if attn_implementation is not None:
         model_kwargs["attn_implementation"] = attn_implementation
-    model = model_class.from_pretrained(model_id, dtype=torch_dtype, **model_kwargs)
+    # Qwen3.5 official checkpoints use a multimodal outer config. Recent
+    # Transformers provides a text-only conversion via the explicit class.
+    if model_kind == "causal_lm" and model_id.lower().startswith("qwen/qwen3.5-"):
+        try:
+            from transformers import Qwen3_5ForCausalLM
+        except ImportError as exc:
+            raise RuntimeError("Qwen3.5 requires a Transformers build with Qwen3_5ForCausalLM") from exc
+        model, loading = Qwen3_5ForCausalLM.from_pretrained(
+            model_id, dtype=torch_dtype, output_loading_info=True, **model_kwargs)
+        if loading.get("missing_keys") or loading.get("mismatched_keys") or loading.get("error_msgs"):
+            raise RuntimeError(f"Qwen3.5 text checkpoint conversion did not load cleanly: {loading}")
+    else:
+        model = model_class.from_pretrained(model_id, dtype=torch_dtype, **model_kwargs)
     model.to(torch_device)
     model.requires_grad_(False)
     model.eval()
