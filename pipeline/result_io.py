@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .export import export_run, sampling_metadata
+from .models import checkpoint_revision
 from .visualization import save_similarity_heatmap
 
 
@@ -35,7 +36,7 @@ def save_layer_result(bundle, result, task, records, output, *, method, max_leng
         raise ValueError('Invalid similarity matrix')
     report = dict(stage='milestone8', created_utc=datetime.now(timezone.utc).isoformat(),
                   model_id=bundle.model_id, model_kind=bundle.model_kind,
-                  resolved_revision=getattr(config,'_commit_hash',None),
+                  resolved_revision=checkpoint_revision(bundle, (extra or {}).get('requested_revision')),
                   task=task, sample_mode=sample_mode, seed=seed,
                   sampling=sampling_metadata(task, sample_mode), n_examples=result.n_examples,
                   n_hidden_states=result.n_layers, method=method, pooling=pooling,
@@ -51,7 +52,7 @@ def save_layer_result(bundle, result, task, records, output, *, method, max_leng
         write_json(output/'evaluation.json', evaluation)
     np.save(output/'similarity.npy', matrix)
     save_similarity_heatmap(matrix, output/'heatmap.png',
-        title=f'{task} · {method} · {pooling} · n={result.n_examples}',
+        title=f'{task}, {method}, {pooling}, n={result.n_examples}',
         vmin=0 if method=='linear_cka' else -1, colorbar_label=method, includes_embedding=pooling!='cls')
     write_json(output/'manifest.json', report)
     write_json(output/'similarity.json', {'metadata':report,'matrix':matrix.tolist()})

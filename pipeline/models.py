@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 from typing import Any
 
+import re
+from pathlib import Path
+
 import torch
 
 
@@ -14,6 +17,16 @@ class ModelBundle:
     dtype: torch.dtype
     model_id: str
     model_kind: str
+
+
+def checkpoint_revision(bundle: ModelBundle, requested: str | None = None) -> str | None:
+    revision = getattr(bundle.model.config, "_commit_hash", None)
+    if revision:
+        return revision
+    if (requested and re.fullmatch(r"[0-9a-fA-F]{40}", requested)
+            and not Path(bundle.model_id).exists()):
+        return requested.lower()
+    return None
 
 
 def choose_device(requested: str = "auto") -> torch.device:

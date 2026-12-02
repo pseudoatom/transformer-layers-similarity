@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 from .models import load_model, choose_device
 from .extraction import iter_hidden_state_batches
-from .milestone8_io import write_json
+from .result_io import write_json
 
 DEFAULT_MODELS=('EleutherAI/pythia-70m','EleutherAI/pythia-160m','EleutherAI/pythia-410m','EleutherAI/pythia-1b','EleutherAI/pythia-1.4b','Qwen/Qwen2.5-1.5B','google/gemma-3-1b-pt','Qwen/Qwen3.5-0.8B-Base','google-bert/bert-base-uncased','answerdotai/ModernBERT-base')
 

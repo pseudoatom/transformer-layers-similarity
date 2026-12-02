@@ -9,6 +9,7 @@ import hashlib
 import json
 import random
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from .head_outputs import HEAD_OUTPUT_METHODS, iter_head_output_batches, resolve
 from .extraction import iter_hidden_state_batches
 from .evaluation import evaluate, SUPPORTED_EVAL_TASKS
 from .export import sampling_metadata
-from .models import load_model
+from .models import load_model, checkpoint_revision
 from .similarity import SUPPORTED_METHODS, compute_similarity
 from .visualization import save_similarity_heatmap
 
@@ -148,6 +149,8 @@ def run(args: argparse.Namespace) -> dict:
             )
         labels = ["embeddings"] + [f"block_{i}" for i in range(1, result.n_layers)]
 
+    if result.n_examples != len(examples):
+        raise ValueError("Representation count differs from selected examples")
     evaluation = None
     evaluation_examples = None
     if args.evaluate:
@@ -176,7 +179,7 @@ def run(args: argparse.Namespace) -> dict:
         "model_id": args.model_id,
         "model_kind": args.model_kind,
         "requested_revision": args.revision,
-        "resolved_revision": getattr(bundle.model.config, "_commit_hash", None),
+        "resolved_revision": checkpoint_revision(bundle, args.revision),
         "task": args.task,
         "sample_mode": args.sample_mode,
         "seed": args.seed,
@@ -184,6 +187,8 @@ def run(args: argparse.Namespace) -> dict:
         "cosine_compute_dtype": "float64" if args.method.removeprefix("head_") in ("flatten_cosine", "mean_pool_cosine", "centered_cosine") else None,
         "input_fields": fields,
         "n_examples": result.n_examples,
+        "sample_indices": [example.get("idx") if isinstance(example, Mapping) else None for example in examples],
+        "pooling": "flattened_tokens" if args.method == "flatten_cosine" else "masked_mean",
         "n_hidden_states": result.n_layers,
         "method": args.method,
         "input_sha256": hashlib.sha256(json.dumps(texts, ensure_ascii=False).encode("utf-8")).hexdigest(),
@@ -207,7 +212,7 @@ def run(args: argparse.Namespace) -> dict:
                       n_attention_layers=result.n_layers, heads_per_layer=result.heads_per_layer,
                       n_heads=result.n_heads, representation="attention_probability_rows",
                       aggregation="mean_query_jsd_then_mean_examples",
-                      max_queries=args.max_queries, n_queries=result.n_queries,
+                      pooling="attention_query_rows", max_queries=args.max_queries, n_queries=result.n_queries,
                       query_selection="all_valid_queries" if args.max_queries == 0 else "equal_width_bin_midpoints",
                       attention_backend="eager", js_log_base=2,
                       head_chunk=args.head_chunk, query_chunk=args.query_chunk,

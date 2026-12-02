@@ -8,7 +8,7 @@ from pathlib import Path
 import random
 import torch
 from .data import load_examples
-from .models import load_model
+from .models import load_model, checkpoint_revision
 from .evaluation import evaluate
 from .interventions import neox_layers, make_routes, temporary_route, probe_route
 from .export import sampling_metadata
@@ -78,7 +78,7 @@ def run(args):
     import transformers
     result = dict(stage='milestone5c_layer_interventions', created_utc=datetime.now(timezone.utc).isoformat(),
                   model_id=bundle.model_id, requested_revision=args.revision,
-                  resolved_revision=getattr(bundle.model.config,'_commit_hash',None),
+                  resolved_revision=checkpoint_revision(bundle,args.revision),
                   task=args.task, sample_mode=args.sample_mode, sampling=sampling_metadata(args.task,args.sample_mode),
                   n_examples=len(examples), records_sha256=hashlib.sha256(json.dumps(examples,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),
                   sample_indices=[r.get('idx') for r in examples], max_length=args.max_length,

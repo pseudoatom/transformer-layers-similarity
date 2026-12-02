@@ -8,10 +8,10 @@ import torch
 
 from .data import load_examples
 from .evaluation import evaluate, SUPPORTED_EVAL_TASKS
-from .extraction import iter_hidden_state_batches, HiddenStateBatch
+from .extraction import iter_hidden_state_batches, HiddenStateBatch, masked_mean_pool
 from .models import load_model
 from .similarity import compute_similarity
-from .milestone8_io import save_layer_result, save_delta, write_json, input_hash
+from .result_io import save_layer_result, save_delta, write_json, input_hash
 
 METHODS=('mean_pool_cosine','centered_cosine','linear_cka')
 
@@ -37,10 +37,7 @@ def collect_pooled(bundle, texts, batch_size, max_length):
     chunks=[]
     for batch in iter_hidden_state_batches(bundle,texts,batch_size=batch_size,max_length=max_length):
         mask=batch.attention_mask
-        weights=mask[:, :, None].float()
-        lengths=weights.sum(1)
-        if (lengths==0).any(): raise ValueError('Empty token sequence')
-        pooled=torch.stack([(s*weights).sum(1)/lengths for s in batch.hidden_states])
+        pooled=torch.stack([masked_mean_pool(s.double(),mask) for s in batch.hidden_states])
         chunks.append(pooled)
     return torch.cat(chunks,dim=1)
 

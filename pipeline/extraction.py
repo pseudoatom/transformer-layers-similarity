@@ -93,4 +93,4 @@ def masked_mean_pool(states: torch.Tensor, attention_mask: torch.Tensor) -> torc
     lengths = weights.sum(dim=1)
     if torch.any(lengths == 0):
         raise ValueError("Cannot pool an all-padding sequence")
-    return (states * weights).sum(dim=1) / lengths
+    return states.masked_fill(~attention_mask.to(device=states.device, dtype=torch.bool).unsqueeze(-1), 0).sum(dim=1) / lengths

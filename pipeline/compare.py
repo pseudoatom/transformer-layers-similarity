@@ -45,6 +45,9 @@ def compare_runs(left, right, *, correlation_only=False):
     if not revision_a:
         warnings.append('Resolved checkpoint revision absent; identical weights not verified.')
     if a.get('task') == b.get('task'):
+        ids_a, ids_b = a.get('sample_indices'), b.get('sample_indices')
+        if ids_a is not None and ids_b is not None and None not in ids_a and None not in ids_b and ids_a != ids_b:
+            raise ValueError('Same-task comparison requires identical sample identities')
         if not a.get('input_sha256') or a.get('input_sha256') != b.get('input_sha256'):
             raise ValueError('Same-task comparison requires identical input hashes')
     else:
@@ -79,8 +82,13 @@ def compare_runs(left, right, *, correlation_only=False):
 
 def save_comparison(left, right, output, *, correlation_only=False, limit=None):
     report, delta, heads = compare_runs(left, right, correlation_only=correlation_only)
-    output = Path(output)
-    # Do not let an offline comparison overwrite an experiment's source files.
+    output = Path(output).resolve()
+    # Protect source runs (including nested outputs and symlink aliases).
+    sources = (Path(left).resolve(), Path(right).resolve())
+    if any(output == source or source in output.parents for source in sources):
+        raise ValueError('Comparison output must be outside both source run directories')
+    if (output / 'manifest.json').exists() or (output / 'similarity.npy').exists():
+        raise ValueError('Comparison output overlaps an existing similarity run')
     output.mkdir(parents=True, exist_ok=True)
     if delta is not None:
         scale = max(float(np.max(np.abs(delta))), 1e-12) if limit is None else float(limit)

@@ -8,9 +8,9 @@ import torch
 
 from .eda import GLUE_TASKS, summarize_records
 from .extraction import HiddenStateBatch
-from .models import ModelBundle, load_model, choose_device
+from .models import ModelBundle, load_model, choose_device, checkpoint_revision
 from .similarity import compute_similarity
-from .milestone8_io import save_layer_result, save_delta, write_json
+from .result_io import save_layer_result, save_delta, write_json
 
 METHODS=('mean_pool_cosine','centered_cosine','linear_cka')
 
@@ -139,7 +139,7 @@ def run(args):
     inputs=[[r['text_a'],r['text_b']] for r in records]
     bundle=load_model(args.model_id,model_kind='encoder',device=args.device,dtype='float32',revision=args.revision)
     diagnostics,_=summarize_records(bundle.tokenizer,args.task,records,args.max_length)
-    source_revision=getattr(bundle.model.config,'_commit_hash',None)
+    source_revision=checkpoint_revision(bundle,args.revision)
     maps={}
     for method in args.methods:
         result=compute_similarity(iter_glue_batches(bundle,records,batch_size=args.batch_size,max_length=args.max_length,pooling=args.pooling),method=method)
@@ -168,7 +168,7 @@ def run(args):
             extra={'checkpoint_stage':'finetuned','source_model_id':args.model_id,'source_revision':source_revision,
                    'resolved_revision':None,'checkpoint_path':str(checkpoint),
                    'training':{k:v for k,v in training.items() if k!='train_indices'},'length_diagnostics':diagnostics,'validation_metrics':metrics})
-        save_delta(result.matrix.numpy(),maps[method],output/'difference'/method,f'{args.task}: fine-tuned − pretrained · {method}',includes_embedding=args.pooling!='cls')
+        save_delta(result.matrix.numpy(),maps[method],output/'difference'/method,f'{args.task}: fine-tuned − pretrained, {method}',includes_embedding=args.pooling!='cls')
 
 
 def main():
