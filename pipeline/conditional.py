@@ -82,7 +82,7 @@ def run(args):
                 extra={'condition':name,'parent_evaluation':metrics,'requested_revision':args.revision,
                        'correctness_field':args.correctness,'parent_input_sha256':report['input_sha256']})
     report['comparisons']={method:save_delta(maps['correct',method],maps['incorrect',method],output/'difference'/method,
-        f'{args.task}: correct − incorrect · {method}') for method in args.methods}
+        f'{args.task}: correct - incorrect, {method}') for method in args.methods}
     write_json(output/'conditional.json',report); print('Balanced group size:',report['group_size']); return report
 
 

@@ -20,7 +20,7 @@ The framework provides a Python API, interactive Jupyter notebooks, command-line
 - Interactive visualization through Layer Atlas.
 - Reproducible experiment configurations and structured result exports.
 
-## Installation
+<!-- ## Installation
 
 Clone the repository:
 
@@ -53,7 +53,7 @@ python -m pip install ipykernel nbformat
 
 A CUDA-compatible GPU is recommended for model inference and fine-tuning. Smaller experiments can also run on CPU.
 
-Model weights and benchmark datasets are downloaded when first requested. Some checkpoints may require authentication or acceptance of their associated licenses (like Hugging Face).
+Model weights and benchmark datasets are downloaded when first requested. Some checkpoints may require authentication or acceptance of their associated licenses (like Hugging Face). -->
 
 ## Getting started
 

@@ -147,20 +147,27 @@ Progress report 1 should show:
 We do these as a team, with no fixed owners.
 
 Setup (20–24 Nov)
-- [ ] 1. Colab notebook in this repo; load Pythia-410M and collect every layer's hidden states (21 Nov)
+- [x] 1. Colab notebook in this repo; load Pythia-410M and collect every layer's hidden states (21 Nov)
 - [x] 2. Loaders for GSM8K, ARC-Challenge, HellaSwag, WinoGrande, LAMBADA and GLUE; a fixed sample of 300–500 per task (22 Nov)
 - [ ] 3. Fit check on the 12 GB GPU: Qwen2.5-1.5B, Gemma 3 1B, Qwen3.5-0.8B, ModernBERT (Falcon-H1-0.5B optional) (22 Nov)
-- [ ] 4. Reproduce Fig. 14: Pythia-410M cosine map on LAMBADA (24 Nov)
-- [ ] 5. EDA: token lengths per task, share truncated, GLUE class balance (24 Nov)
+- [x] 4. Reproduce Fig. 14: Pythia-410M cosine map on LAMBADA (24 Nov)
+- [x] 5. EDA: token lengths per task, share truncated, GLUE class balance (24 Nov)
 
 Results and report (25 Nov – 03 Dec)
-- [ ] 6. Same LAMBADA map with linear CKA and mean-centered cosine (26 Nov)
+- [x] 6. Same LAMBADA map with linear CKA and mean-centered cosine (26 Nov)
 - [ ] 7. Accuracy of each model on each task; mark where it is above chance (27 Nov)
 - [ ] 8. Layer maps for all 5 decoder tasks across Pythia 70M–1.4B; difference maps, reasoning minus semantic (29 Nov)
-- [ ] 9. Head maps for Pythia-410M: attention patterns via hooks, Jensen–Shannon, (L·H)×(L·H) matrix (29 Nov)
+- [x] 9. Head maps for Pythia-410M: attention patterns via hooks, Jensen–Shannon, (L·H)×(L·H) matrix (29 Nov)
 - [ ] 10. Layer maps for Qwen2.5-1.5B, Gemma 3 1B and Qwen3.5-0.8B on the same tasks (30 Nov)
 - [ ] 11. BERT-base pretrained maps on GLUE; fine-tune on SST-2 and RTE and redo the maps (30 Nov)
 - [ ] 12. Write progress report 1 with figures, by hand; submit before 10:00 on 03 Dec (02 Dec)
+
+Tasks that are implemented and only need the remaining experiment runs or remaining benchmark coverage:
+- [ ] 3. Fit check on the 12 GB GPU
+- [ ] 7. Accuracy of each model on each task; mark where it is above chance
+- [ ] 8. Layer maps for all 5 decoder tasks across Pythia 70M–1.4B; difference maps, reasoning minus semantic
+- [ ] 10. Layer maps for Qwen2.5-1.5B, Gemma 3 1B and Qwen3.5-0.8B on the same tasks
+- [ ] 11. Remaining GLUE pretrained-map coverage (SST-2 and RTE fine-tuning already completed)
 
 ## Open questions
 
